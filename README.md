@@ -112,3 +112,64 @@ no 4G — a maior parte das visitas virá do celular, pelo Instagram.
 
 Qualquer hospedagem de arquivos estáticos serve — GitHub Pages, Netlify, Vercel ou a hospedagem
 que já existir. Não há etapa de build: publica-se o conteúdo da pasta como está.
+
+---
+
+## 🐳 Container / OpenShift
+
+Imagem baseada em `php:8.3-apache`, já ajustada para as regras do OpenShift:
+
+- **não roda como root** (`USER 1001`);
+- funciona com **UID arbitrário** — tudo pertence ao grupo root (GID 0) e é gravável pelo grupo,
+  que é como o OpenShift executa o pod por padrão (`restricted-v2` SCC);
+- escuta na **porta 8080** (portas abaixo de 1024 exigiriam root);
+- logs no stdout/stderr; nada é gravado fora de `/tmp`;
+- `/health.php` disponível para os probes.
+
+### Build e teste local
+
+```bash
+docker build -t fitvolei-site:latest .
+
+# roda simulando o UID aleatório que o OpenShift atribui
+docker run --rm -p 8080:8080 --user 1000670000:0 fitvolei-site:latest
+# http://localhost:8080
+```
+
+### Publicando no OpenShift
+
+```bash
+# opção 1 — build dentro do cluster, a partir do repositório
+oc new-build --name fitvolei-site --strategy=docker --binary
+oc start-build fitvolei-site --from-dir=. --follow
+oc new-app fitvolei-site
+oc expose service/fitvolei-site           # cria a Route
+oc patch route fitvolei-site -p '{"spec":{"tls":{"termination":"edge","insecureEdgeTerminationPolicy":"Redirect"}}}'
+
+# opção 2 — imagem já publicada em um registry
+oc new-app --name fitvolei-site <registry>/<org>/fitvolei-site:latest
+oc expose service/fitvolei-site
+```
+
+Probes sugeridos no Deployment:
+
+```yaml
+ports:
+  - containerPort: 8080
+readinessProbe:
+  httpGet: { path: /health.php, port: 8080 }
+  initialDelaySeconds: 3
+livenessProbe:
+  httpGet: { path: /health.php, port: 8080 }
+  initialDelaySeconds: 10
+```
+
+> Observação: o site é 100% estático — o PHP está aí para o `/health.php` e para permitir
+> páginas dinâmicas no futuro. Se quiser uma imagem bem menor, dá para trocar por nginx/Caddy.
+
+### Arquivos
+
+- [Dockerfile](Dockerfile)
+- [docker/apache-openshift.conf](docker/apache-openshift.conf) — porta, PID em `/tmp`, logs, headers de segurança, gzip e cache
+- [docker/000-default.conf](docker/000-default.conf) — VirtualHost na 8080
+- [health.php](health.php)
